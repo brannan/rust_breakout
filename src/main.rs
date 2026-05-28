@@ -4,7 +4,7 @@ const PLAYER_SIZE: Vec2 = Vec2::new(150f32, 40f32);
 const PLAYER_SPEED: f32 = 700f32;
 const BLOCK_SIZE: Vec2 = Vec2::new(100f32, 40f32);
 const BALL_SIZE: f32 = 50f32;
-const BALL_SPEED: f32 = 400f32;
+const INITIAL_BALL_SPEED: f32 = 300f32;
 
 pub fn draw_title_text(text: &str, font: &Font) {
     let text_dim = measure_text(text, Some(&font), 30u16, 1.0);
@@ -47,6 +47,15 @@ impl Player {
 
     pub fn draw(&self) {
         draw_rectangle(self.rect.x, self.rect.y, self.rect.w, self.rect.h, BLUE);
+        // Add a simple border effect
+        draw_rectangle_lines(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            2.0,
+            DARKBLUE,
+        );
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -70,6 +79,7 @@ impl Player {
 enum BlockType {
     Regular,
     SpawnBallOnDeath,
+    MultiHit,
 }
 
 struct Block {
@@ -82,7 +92,10 @@ impl Block {
     pub fn new(pos: Vec2, block_type: BlockType) -> Self {
         Self {
             rect: Rect::new(pos.x, pos.y, BLOCK_SIZE.x, BLOCK_SIZE.y),
-            lives: 2,
+            lives: match block_type {
+                BlockType::MultiHit => 3,
+                _ => 2,
+            },
             block_type,
         }
     }
@@ -90,45 +103,74 @@ impl Block {
     pub fn draw(&self) {
         let color = match self.block_type {
             BlockType::Regular => match self.lives {
-                2 => RED,
-                _ => ORANGE,
+                3 => RED,
+                2 => ORANGE,
+                _ => YELLOW,
             },
             BlockType::SpawnBallOnDeath => GREEN,
+            BlockType::MultiHit => PURPLE,
         };
         draw_rectangle(self.rect.x, self.rect.y, self.rect.w, self.rect.h, color);
+        // Add border for better visibility
+        draw_rectangle_lines(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            2.0,
+            BLACK,
+        );
     }
 }
 
 struct Ball {
     rect: Rect,
     vel: Vec2,
+    speed: f32,
 }
 
 impl Ball {
     pub fn new(pos: Vec2) -> Self {
         Self {
             rect: Rect::new(pos.x, pos.y, BALL_SIZE, BALL_SIZE),
-            vel: vec2(rand::gen_range(-1f32, 1f32), 1f32).normalize(),
+            vel: vec2(rand::gen_range(-1f32, 1f32), 1f32).normalize() * INITIAL_BALL_SPEED,
+            speed: INITIAL_BALL_SPEED,
         }
     }
 
     pub fn update(&mut self, dt: f32) {
-        self.rect.x += self.vel.x * dt * BALL_SPEED;
-        self.rect.y += self.vel.y * dt * BALL_SPEED;
+        self.rect.x += self.vel.x * dt;
+        self.rect.y += self.vel.y * dt;
+
+        // Wall collisions (without reversing direction immediately)
         if self.rect.x < 0f32 {
-            self.vel.x = 1f32;
+            self.rect.x = 0f32;
+            self.vel.x = -self.vel.x;
         }
         if self.rect.x > screen_width() - self.rect.w {
-            self.vel.x = -1f32;
+            self.rect.x = screen_width() - self.rect.w;
+            self.vel.x = -self.vel.x;
         }
 
         if self.rect.y < 0f32 {
-            self.vel.y = 1f32;
+            self.rect.y = 0f32;
+            self.vel.y = -self.vel.y;
         }
+
+        // Increase speed over time
+        self.speed += 0.5;
     }
 
     pub fn draw(&self) {
         draw_rectangle(self.rect.x, self.rect.y, self.rect.w, self.rect.h, DARKGRAY);
+        draw_rectangle_lines(
+            self.rect.x,
+            self.rect.y,
+            self.rect.w,
+            self.rect.h,
+            2.0,
+            BLACK,
+        );
     }
 }
 
@@ -139,41 +181,59 @@ fn resolve_collision(a: &mut Rect, vel: &mut Vec2, b: &Rect) -> bool {
     };
 
     let a_center = a.center();
-    let b_center = a.center();
+    let b_center = b.center();
     let to = b_center - a_center;
     let to_signum = to.signum();
-    match intersection.w > intersection.h {
+
+    // More precise collision response
+    let overlap_x = intersection.w;
+    let overlap_y = intersection.h;
+
+    match overlap_x > overlap_y {
         true => {
-            a.y -= to_signum.y * intersection.h;
+            // Horizontal collision - change vertical direction
+            a.y -= to_signum.y * overlap_y;
             vel.y = -to_signum.y * vel.y.abs();
         }
         false => {
-            a.x -= to_signum.x * intersection.w;
+            // Vertical collision - change horizontal direction
+            a.x -= to_signum.x * overlap_x;
             vel.x = -to_signum.x * vel.x.abs();
         }
     }
+
     true
 }
 
 fn init_blocks(blocks: &mut Vec<Block>) {
-    let (width, height) = (6, 6);
+    let (width, height) = (8, 6);
     let padding = 5f32;
     let total_block_size = BLOCK_SIZE + vec2(padding, padding);
     let board_start_pos = vec2(
         (screen_width() - (total_block_size.x * width as f32)) * 0.5f32,
         50f32,
     );
+
+    // Add some multi-hit blocks for variety
     for i in 0..width * height {
         let block_x = (i % width) as f32 * total_block_size.x;
         let block_y = (i / width) as f32 * total_block_size.y;
+
+        let block_type = if rand::gen_range(0, 10) < 2 {
+            // 20% chance for multi-hit block
+            BlockType::MultiHit
+        } else if rand::gen_range(0, 10) < 1 {
+            // 10% chance for spawn ball block
+            BlockType::SpawnBallOnDeath
+        } else {
+            // 70% chance for regular block
+            BlockType::Regular
+        };
+
         blocks.push(Block::new(
             board_start_pos + vec2(block_x, block_y),
-            BlockType::Regular,
+            block_type,
         ));
-    }
-    for _ in 0..3 {
-        let rand_index = rand::gen_range(0, blocks.len());
-        blocks[rand_index].block_type = BlockType::SpawnBallOnDeath;
     }
 }
 
@@ -190,6 +250,12 @@ fn reset_game(
     balls.clear();
     blocks.clear();
     init_blocks(blocks);
+
+    // Add initial ball at the center
+    balls.push(Ball::new(vec2(
+        screen_width() * 0.5f32,
+        screen_height() * 0.5f32,
+    )));
 }
 
 #[macroquad::main("breakout")]
@@ -226,7 +292,9 @@ async fn main() {
 
                 let mut spawn_later = vec![];
                 for ball in balls.iter_mut() {
+                    // Handle ball collisions
                     resolve_collision(&mut ball.rect, &mut ball.vel, &player.rect);
+
                     for block in blocks.iter_mut() {
                         if resolve_collision(&mut ball.rect, &mut ball.vel, &block.rect) {
                             block.lives -= 1;
@@ -240,23 +308,31 @@ async fn main() {
                     }
                 }
 
+                // Add new balls if SpawnBallOnDeath block was eliminated
                 for ball in spawn_later.into_iter() {
                     balls.push(ball);
                 }
 
+                // number of starting balls
                 let balls_len = balls.len();
-                balls.retain(|ball| ball.rect.y < screen_height()); // remove off screen balls
+                // remove all balls off screen
+                balls.retain(|ball| ball.rect.y < screen_height());
+                // number of balls removed
                 let removed_balls = balls_len - balls.len();
                 if removed_balls > 0 && balls.is_empty() {
-                    player_lives -= 1; // last ball went off screen
-                    balls.push(Ball::new(
-                        player.rect.point()
-                            + vec2(player.rect.w * 0.5f32 - BALL_SIZE * 0.5f32, -50f32),
-                    ));
+                    // balls were removed and no balls are left. Lose player life.
+                    player_lives -= 1;
                     if player_lives <= 0 {
                         game_state = GameState::Dead;
+                    } else {
+                        balls.push(Ball::new(
+                            player.rect.point()
+                                + vec2(player.rect.w * 0.5f32 - BALL_SIZE * 0.5f32, -50f32),
+                        ));
                     }
                 }
+
+                // Remove destroyed blocks and check win condition
                 blocks.retain(|block| block.lives > 0);
                 if blocks.is_empty() {
                     game_state = GameState::LevelCompleted;
